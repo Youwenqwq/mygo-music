@@ -1,0 +1,35 @@
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Target platform(s)"
+        default: "windows/amd64"
+        required: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Windows installer
+        run: go tool mygo build -platform "${{ inputs.platform || 'windows/amd64' }}"
+      - name: List build outputs
+        run: ls -lh build/ build/windows-* || true
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mygo-music-windows
+          path: |
+            build/*setup*.exe
+            build/windows-*/*
+          if-no-files-found: error
