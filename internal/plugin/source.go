@@ -367,11 +367,34 @@ func (p *Plugin) RemoteEnqueue(ids []string) error {
 	return p.call("remoteEnqueue", map[string]any{"ids": ids}, nil)
 }
 
+func (p *Plugin) RemoteSkip() error {
+	return p.call("remoteSkip", nil, nil)
+}
+
+func (p *Plugin) RemoteRemoveQueue(index int, trackID string) error {
+	return p.call("remoteRemoveQueue", map[string]any{"index": index, "trackId": trackID}, nil)
+}
+
+func (p *Plugin) RemoteMoveQueue(from, to int, trackID string) error {
+	return p.call("remoteMoveQueue", map[string]any{"from": from, "to": to, "trackId": trackID}, nil)
+}
+
+func (p *Plugin) RemoteClearQueue() error {
+	return p.call("remoteClearQueue", nil, nil)
+}
+
+func (p *Plugin) SyncPlaylist(id string) error {
+	return p.call("syncPlaylist", map[string]string{"id": id}, nil)
+}
+
 var (
-	_ music.Source           = (*Plugin)(nil)
-	_ music.Recorder         = (*Plugin)(nil)
-	_ music.RemoteEnqueuer   = (*Plugin)(nil)
-	_ music.FilteredSearcher = (*Plugin)(nil)
+	_ music.Source                = (*Plugin)(nil)
+	_ music.Recorder              = (*Plugin)(nil)
+	_ music.RemoteEnqueuer        = (*Plugin)(nil)
+	_ music.RemoteSkipper         = (*Plugin)(nil)
+	_ music.RemoteQueueController = (*Plugin)(nil)
+	_ music.PlaylistSyncer        = (*Plugin)(nil)
+	_ music.FilteredSearcher      = (*Plugin)(nil)
 )
 
 // hasHeader reports whether headers has name, in any case.

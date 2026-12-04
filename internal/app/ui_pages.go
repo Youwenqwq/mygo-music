@@ -302,6 +302,11 @@ func (a *app) playlistHeader(c *ui.Context, pl *music.Playlist) {
 						a.toggleSaved(*pl)
 					}
 				}
+				if a.can("syncPlaylist") {
+					if pillButton(c.Key("sync"), iconRepeat, T("Sync"), p.hover.Over(p.bg), p.text).Clicked() {
+						a.syncPlaylist(a.library, pl.ID)
+					}
+				}
 				if mine := a.editable(pl.ID); mine != nil && (a.can("renamePlaylist") || a.can("deletePlaylist")) {
 					more := iconButton(c.Key("more"), iconMore, 18, p.muted, T("More"))
 					more.Menu(func(m *ui.Menu) { a.playlistMenu(m, mine) })
@@ -309,6 +314,28 @@ func (a *app) playlistHeader(c *ui.Context, pl *music.Playlist) {
 			})
 		})
 	})
+}
+
+func (a *app) syncPlaylist(lib *library, id string) {
+	if lib == nil {
+		return
+	}
+	syncer, ok := lib.src.(music.PlaylistSyncer)
+	if !ok {
+		return
+	}
+	a.toast = T("Syncing playlist…")
+	go func() {
+		err := syncer.SyncPlaylist(id)
+		a.post(func() {
+			if err != nil {
+				a.toast = a.problem(lib, err, T("Couldn't sync playlist"))
+				return
+			}
+			a.toast = T("Playlist synced")
+			a.loadPlaylist(lib, id, true)
+		})
+	}()
 }
 
 // playButtons are the buttons of a page that play what it lists, in order or

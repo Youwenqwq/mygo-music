@@ -410,6 +410,12 @@ func (p *Player) Downloaded() (float64, bool) {
 func (p *Player) PlayOrder() ([]int, int) { return p.order, p.at }
 
 func (p *Player) Next() {
+	if p.remote != nil && p.remote.src != nil && p.remote.src.Can("remoteSkip") {
+		if sk, ok := p.remote.src.(music.RemoteSkipper); ok {
+			p.command(p.remote.src, sk.RemoteSkip)
+			return
+		}
+	}
 	if len(p.order) == 0 {
 		return
 	}

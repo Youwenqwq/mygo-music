@@ -31,12 +31,12 @@ var capabilities = []string{
 	"playlists", "playlist", "album", "artist", "liked", "recent",
 	"home", "browse",
 	"isLiked", "like", "likeEpisode",
-	"createPlaylist", "renamePlaylist", "deletePlaylist", "addToPlaylist", "removeFromPlaylist", "movePlaylistTrack", "savePlaylist",
+	"createPlaylist", "renamePlaylist", "deletePlaylist", "addToPlaylist", "removeFromPlaylist", "movePlaylistTrack", "savePlaylist", "syncPlaylist",
 	"followArtist", "saveAlbum", "savedAlbums",
 	"shows", "show", "subscribeShow",
 	"stations", "stationNext",
 	"comments", "likeComment", "postComment",
-	"lyrics", "stream", "remoteEnqueue", "remoteDevices", "remoteUse",
+	"lyrics", "stream", "remoteEnqueue", "remoteSkip", "remoteRemoveQueue", "remoteMoveQueue", "remoteClearQueue", "remoteDevices", "remoteUse",
 }
 
 func probeCaps(src music.Source) map[string]bool {

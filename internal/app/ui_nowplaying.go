@@ -843,8 +843,25 @@ func (a *app) queuePane(c *ui.Context) {
 		i := order[r]
 		tr := &pl.Queue()[i]
 		playing := r == at
+		lib := a.trackLib(tr)
+		isRemoteQueue := lib != nil && lib.src.Info().Playback == music.PlaybackRemote && r > at
+		qIdx := r - at - 1
 		row := ui.ButtonBase(c.Key(i)).Height(58).PaddingX(10).Gap(14).Radius(12).AlignItems(ui.Center).FocusRing(false).Label(tr.Name).
-			ContextMenu(a.songItems(tr, ""))
+			ContextMenu(func(m *ui.Menu) {
+				if isRemoteQueue && (lib.can("remoteMoveQueue") || lib.can("remoteRemoveQueue") || lib.can("remoteClearQueue")) {
+					if qIdx > 0 && lib.can("remoteMoveQueue") && m.Item(T("Play Next")).Chosen() {
+						a.remoteMoveQueue(lib, qIdx, 0, tr.ID)
+					}
+					if lib.can("remoteRemoveQueue") && m.Item(T("Remove from Queue")).Chosen() {
+						a.remoteRemoveQueue(lib, qIdx, tr.ID)
+					}
+					if lib.can("remoteClearQueue") && m.Item(T("Clear Queue")).Chosen() {
+						a.remoteClearQueue(lib)
+					}
+					m.Separator()
+				}
+				a.songItems(tr, "")(m)
+			})
 		switch {
 		case playing:
 			row.Background(white.Alpha(0.12))
@@ -863,7 +880,81 @@ func (a *app) queuePane(c *ui.Context) {
 			ui.Text(c, clock(tr.Length())).FontSize(12).FontFeatures("tnum").TextColor(white.Alpha(0.4))
 		})
 		if row.Clicked() && !tr.Unavailable && !playing {
-			pl.Jump(i)
+			if isRemoteQueue && lib.can("remoteMoveQueue") && lib.can("remoteSkip") {
+				a.remoteJumpQueue(lib, qIdx, tr.ID)
+			} else {
+				pl.Jump(i)
+			}
 		}
 	}).Grow(1).Padding(8, 0, 40, 0).Gap(2)
+}
+
+func (a *app) remoteRemoveQueue(lib *library, index int, trackID string) {
+	qc, ok := lib.src.(music.RemoteQueueController)
+	if !ok {
+		return
+	}
+	go func() {
+		err := qc.RemoteRemoveQueue(index, trackID)
+		a.post(func() {
+			if err != nil {
+				a.toast = a.problem(lib, err, T("Couldn't edit remote queue"))
+			}
+		})
+	}()
+}
+
+func (a *app) remoteMoveQueue(lib *library, from, to int, trackID string) {
+	qc, ok := lib.src.(music.RemoteQueueController)
+	if !ok {
+		return
+	}
+	go func() {
+		err := qc.RemoteMoveQueue(from, to, trackID)
+		a.post(func() {
+			if err != nil {
+				a.toast = a.problem(lib, err, T("Couldn't edit remote queue"))
+			}
+		})
+	}()
+}
+
+func (a *app) remoteClearQueue(lib *library) {
+	qc, ok := lib.src.(music.RemoteQueueController)
+	if !ok {
+		return
+	}
+	go func() {
+		err := qc.RemoteClearQueue()
+		a.post(func() {
+			if err != nil {
+				a.toast = a.problem(lib, err, T("Couldn't edit remote queue"))
+				return
+			}
+			a.toast = T("Queue cleared")
+		})
+	}()
+}
+
+func (a *app) remoteJumpQueue(lib *library, qIdx int, trackID string) {
+	qc, ok1 := lib.src.(music.RemoteQueueController)
+	sk, ok2 := lib.src.(music.RemoteSkipper)
+	if !ok1 || !ok2 {
+		return
+	}
+	go func() {
+		if qIdx > 0 {
+			if err := qc.RemoteMoveQueue(qIdx, 0, trackID); err != nil {
+				a.post(func() {
+					a.toast = a.problem(lib, err, T("Couldn't edit remote queue"))
+				})
+				return
+			}
+		}
+		if err := sk.RemoteSkip(); err != nil {
+			a.post(func() {
+				a.toast = a.problem(lib, err, T("Couldn't skip track"))
+			})
+		}
+	}()
 }

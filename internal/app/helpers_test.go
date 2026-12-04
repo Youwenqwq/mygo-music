@@ -120,6 +120,7 @@ func newFakeSource(id string) *fakeSource {
 	// explicitly in tests that exercise those features.
 	delete(s.caps, "searchFilters")
 	delete(s.caps, "remoteDevices")
+	delete(s.caps, "syncPlaylist")
 	return s
 }
 

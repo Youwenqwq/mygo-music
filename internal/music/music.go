@@ -492,6 +492,26 @@ type RemoteEnqueuer interface {
 	RemoteEnqueue(ids []string) error
 }
 
+// RemoteSkipper is a PlaybackRemote source that skips to the next track on
+// the remote device directly instead of re-invoking RemotePlay.
+type RemoteSkipper interface {
+	RemoteSkip() error
+}
+
+// RemoteQueueController is a PlaybackRemote source whose up-next queue can be
+// edited (removed, reordered, cleared) from the app's queue view.
+type RemoteQueueController interface {
+	RemoteRemoveQueue(index int, trackID string) error
+	RemoteMoveQueue(from, to int, trackID string) error
+	RemoteClearQueue() error
+}
+
+// PlaylistSyncer is a source that can trigger an on-demand server-side refresh
+// or external sync of a playlist.
+type PlaylistSyncer interface {
+	SyncPlaylist(id string) error
+}
+
 // SearchFilter is a source-defined filter shown alongside the search tabs,
 // such as a provider or sub-library to narrow results to.
 type SearchFilter struct {
