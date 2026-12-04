@@ -377,7 +377,8 @@ func (p *Player) remoteEnded(r *remote) {
 
 // remoteMoved follows the source to the track it went on to, by itself or told
 // to at the other end. Repeating one, it goes back. One the queue doesn't have
-// isn't the app's to show: it stops following.
+// can still be followed when the source supplies its Track metadata; otherwise
+// it stops following.
 func (p *Player) remoteMoved(r *remote, st *music.RemoteState) {
 	defer p.post(func() {})
 	if p.repeat == RepeatOne {
@@ -390,6 +391,17 @@ func (p *Player) remoteMoved(r *remote, st *music.RemoteState) {
 			return
 		}
 	}
+	if st.Track != nil {
+		t := *st.Track
+		if t.ID == "" {
+			t.ID = st.TrackID
+		}
+		if t.Source == "" && p.track != nil {
+			t.Source = p.track.Source
+		}
+		p.followTrack(r, t, st)
+		return
+	}
 	r.pos, r.at = p.remotePositionStopped(r), p.now()
 	p.playing = false
 	p.err = i18n.T("Playing something else elsewhere")
@@ -398,10 +410,14 @@ func (p *Player) remoteMoved(r *remote, st *music.RemoteState) {
 
 // follow makes order[at] the current track, which the source already plays.
 func (p *Player) follow(r *remote, at int, st *music.RemoteState) {
+	p.at = at
+	p.followTrack(r, p.queue[p.order[at]], st)
+}
+
+// followTrack switches the player to a track the remote source is already playing.
+func (p *Player) followTrack(r *remote, t music.Track, st *music.RemoteState) {
 	p.gen++
 	gen := p.gen
-	p.at = at
-	t := p.queue[p.order[at]]
 	p.track = &t
 	p.err = ""
 	p.lyrics, p.lyricsLoaded = nil, false

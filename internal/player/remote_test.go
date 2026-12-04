@@ -587,3 +587,37 @@ func TestSourceGone(t *testing.T) {
 		t.Errorf("err %q, playing %v", p.Err(), p.Playing())
 	}
 }
+
+// A remote source that moves to a track outside the local queue is followed
+// seamlessly when RemoteState includes the track's metadata.
+func TestRemoteFollowsExternalTrack(t *testing.T) {
+	r := newRemoteRig(t, 1)
+	r.src.set(&music.RemoteState{Playing: true, TrackID: "a", Position: 5000, Duration: 200000}, nil)
+	r.poll(2 * time.Second)
+
+	ext := &music.Track{
+		ID:       "external-1",
+		Name:     "Room Track",
+		Artists:  []music.Artist{{ID: "ar1", Name: "Someone"}},
+		Duration: 180000,
+	}
+	r.src.set(&music.RemoteState{
+		Playing:  true,
+		TrackID:  "external-1",
+		Track:    ext,
+		Position: 12000,
+		Duration: 180000,
+	}, nil)
+	r.poll(time.Second)
+
+	cur := r.p.Current()
+	if cur == nil || cur.ID != "external-1" || cur.Name != "Room Track" || cur.Source != "remote" {
+		t.Fatalf("current = %+v, want external-1", cur)
+	}
+	if !r.p.Playing() || r.p.Err() != "" {
+		t.Fatalf("playing = %v, err = %q, want playing with no error", r.p.Playing(), r.p.Err())
+	}
+	if r.p.Position() != 12*time.Second {
+		t.Fatalf("position = %v, want 12s", r.p.Position())
+	}
+}

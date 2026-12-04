@@ -290,6 +290,7 @@ type Device struct {
 type RemoteState struct {
 	Playing  bool   `json:"playing"`
 	TrackID  string `json:"trackId,omitempty"`
+	Track    *Track `json:"track,omitempty"`
 	Position int64  `json:"position"` // milliseconds
 	Duration int64  `json:"duration"` // milliseconds
 	Volume   int    `json:"volume"`   // 0 to 100
