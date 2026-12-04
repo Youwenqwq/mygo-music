@@ -333,7 +333,8 @@ func (a *app) syncPlaylist(lib *library, id string) {
 				return
 			}
 			a.toast = T("Playlist synced")
-			a.loadPlaylist(lib, id, true)
+			delete(lib.freshPl, id)
+			a.freshenPlaylist(lib, id)
 		})
 	}()
 }
