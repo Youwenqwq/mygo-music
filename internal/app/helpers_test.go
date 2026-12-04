@@ -104,8 +104,11 @@ type fakeSource struct {
 	likeComment func(track, comment string, on bool) error
 	postComment func(track, text string) (*music.Comment, error)
 	lyrics      func(id string) (*music.Lyrics, error)
-	stream      func(id, quality string) (*music.Stream, error)
-	setSetting  func(key, value string) error
+	stream         func(id, quality string) (*music.Stream, error)
+	remoteEnqueue  func(ids []string) error
+	searchFilters  func() ([]music.SearchFilter, error)
+	searchFiltered func(query string, kind music.SearchKind, offset int, filter string) (*music.SearchResult, error)
+	setSetting     func(key, value string) error
 }
 
 func newFakeSource(id string) *fakeSource {
@@ -113,6 +116,9 @@ func newFakeSource(id string) *fakeSource {
 	for _, name := range capabilities {
 		s.caps[name] = true
 	}
+	// searchFilters triggers an extra async fetch on search pages; enable it
+	// explicitly in tests that exercise filtered search.
+	delete(s.caps, "searchFilters")
 	return s
 }
 
@@ -356,9 +362,31 @@ func (s *fakeSource) RemoteState() (*music.RemoteState, error) {
 	return nil, music.ErrUnsupported
 }
 func (s *fakeSource) RemoteDevices() ([]music.Device, error) { return nil, music.ErrUnsupported }
-func (s *fakeSource) RemoteUse(deviceID string) error        { return music.ErrUnsupported }
+func (s *fakeSource) RemoteUse(deviceID string) error { return music.ErrUnsupported }
+func (s *fakeSource) RemoteEnqueue(ids []string) error {
+	if s.remoteEnqueue == nil {
+		return music.ErrUnsupported
+	}
+	return s.remoteEnqueue(ids)
+}
+func (s *fakeSource) SearchFilters() ([]music.SearchFilter, error) {
+	if s.searchFilters == nil {
+		return nil, nil
+	}
+	return s.searchFilters()
+}
+func (s *fakeSource) SearchFiltered(query string, kind music.SearchKind, offset int, filter string) (*music.SearchResult, error) {
+	if s.searchFiltered != nil {
+		return s.searchFiltered(query, kind, offset, filter)
+	}
+	return s.Search(query, kind, offset)
+}
 
-var _ music.Source = (*fakeSource)(nil)
+var (
+	_ music.Source           = (*fakeSource)(nil)
+	_ music.RemoteEnqueuer   = (*fakeSource)(nil)
+	_ music.FilteredSearcher = (*fakeSource)(nil)
+)
 
 // addFake adds a library of src to the app, started as if it had answered.
 func addFake(a *app, src music.Source) *library {

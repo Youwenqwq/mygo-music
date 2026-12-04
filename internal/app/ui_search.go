@@ -39,7 +39,7 @@ func (a *app) search(q string) {
 	if kind == "" {
 		kind = music.SearchTracks
 	}
-	a.searchFor(route{page: pageSearch, src: a.id, query: q, kind: kind})
+	a.searchFor(route{page: pageSearch, src: a.id, query: q, kind: kind, filter: a.searched.filter})
 }
 
 // searchFor opens the page of a search, remembering its query. Searched
@@ -75,7 +75,19 @@ func (a *app) moreResults(lib *library, r route, d *searchData) {
 	d.page.loading, d.page.err = true, ""
 	offset := d.res.Len()
 	go func() {
-		res, err := answered(lib.src.Search(r.query, r.kind, offset))
+		var (
+			res *music.SearchResult
+			err error
+		)
+		if r.filter != "" {
+			if fs, ok := lib.src.(music.FilteredSearcher); ok {
+				res, err = answered(fs.SearchFiltered(r.query, r.kind, offset, r.filter))
+			} else {
+				res, err = answered(lib.src.Search(r.query, r.kind, offset))
+			}
+		} else {
+			res, err = answered(lib.src.Search(r.query, r.kind, offset))
+		}
 		a.post(func() {
 			d.page.loading = false
 			if err != nil {
@@ -193,15 +205,55 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 			labels = append(labels, T(k.label))
 		}
 	}
-	if len(kinds) < 2 {
+	if len(kinds) < 2 && len(a.library.searchFilters) < 2 {
+		a.loadSearchFilters(a.library)
 		return
 	}
-	ui.Row(c).Margin(0, 0, 18, 0).Children(func() {
-		if segmented(c.Key("kind"), &at, labels...) {
-			r.kind = kinds[at]
-			a.show(r)
+	a.loadSearchFilters(a.library)
+	ui.Row(c).Gap(12).Margin(0, 0, 18, 0).Children(func() {
+		if len(kinds) >= 2 {
+			if segmented(c.Key("kind"), &at, labels...) {
+				r.kind = kinds[at]
+				a.show(r)
+			}
+		}
+		if filters := a.library.searchFilters; len(filters) >= 2 {
+			fat := 0
+			flabels := make([]string, len(filters))
+			for i, f := range filters {
+				if f.ID == r.filter {
+					fat = i
+				}
+				flabels[i] = f.Label
+			}
+			if segmented(c.Key("filter"), &fat, flabels...) {
+				r.filter = filters[fat].ID
+				a.show(r)
+			}
 		}
 	})
+}
+
+func (a *app) loadSearchFilters(lib *library) {
+	if lib == nil || !lib.can("searchFilters") || lib.searchFiltersOnce || lib.searchFiltersBusy {
+		return
+	}
+	fs, ok := lib.src.(music.FilteredSearcher)
+	if !ok {
+		lib.searchFiltersOnce = true
+		return
+	}
+	lib.searchFiltersBusy = true
+	go func() {
+		filters, err := fs.SearchFilters()
+		a.post(func() {
+			lib.searchFiltersBusy = false
+			lib.searchFiltersOnce = true
+			if err == nil {
+				lib.searchFilters = filters
+			}
+		})
+	}()
 }
 
 // artistCard is an artist's round photo over their name, opening their page.

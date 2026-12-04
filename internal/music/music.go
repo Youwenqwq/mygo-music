@@ -483,3 +483,23 @@ type Source interface {
 	RemoteDevices() ([]Device, error)
 	RemoteUse(deviceID string) error
 }
+
+// RemoteEnqueuer is a PlaybackRemote source that can append tracks to its
+// remote queue without replacing what the app currently plays.
+type RemoteEnqueuer interface {
+	RemoteEnqueue(ids []string) error
+}
+
+// SearchFilter is a source-defined filter shown alongside the search tabs,
+// such as a provider or sub-library to narrow results to.
+type SearchFilter struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// FilteredSearcher is a source that advertises search filters and accepts the
+// selected filter ID when searching.
+type FilteredSearcher interface {
+	SearchFilters() ([]SearchFilter, error)
+	SearchFiltered(query string, kind SearchKind, offset int, filter string) (*SearchResult, error)
+}

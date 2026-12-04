@@ -181,3 +181,34 @@ func TestSongMenuDownloadsOnlyWhatStreams(t *testing.T) {
 	}
 	tt.CloseMenu()
 }
+
+// Choosing Add to Remote Queue enqueues the track on a remote source without
+// replacing what the player currently plays.
+func TestSongMenuRemoteEnqueue(t *testing.T) {
+	a := newTestApp()
+	ch := posts(a)
+	fake(a).info.Playback = music.PlaybackRemote
+	var got []string
+	fake(a).remoteEnqueue = func(ids []string) error {
+		got = append([]string(nil), ids...)
+		return nil
+	}
+	a.playlists["42"] = &music.Playlist{ID: "42", Name: "飙升榜", Tracks: []music.Track{song("ncm:1", "宝船", "DOUDOU")}}
+	a.route = route{page: pagePlaylist, src: "fake", id: "42"}
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+
+	if err := tt.RightClick("宝船"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("Add to Remote Queue"); err != nil {
+		t.Fatalf("%v; menu=%q", err, tt.Menu())
+	}
+	until(t, ch, func() bool { return a.toast == "Added to remote queue" })
+	if len(got) != 1 || got[0] != "ncm:1" {
+		t.Fatalf("enqueued = %v, want [ncm:1]", got)
+	}
+	if a.pl.Current() != nil {
+		t.Errorf("player changed to %+v, want untouched", a.pl.Current())
+	}
+}

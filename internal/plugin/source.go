@@ -48,8 +48,16 @@ func (p *Plugin) Account() (*music.Account, error) {
 }
 
 func (p *Plugin) Search(query string, kind music.SearchKind, offset int) (*music.SearchResult, error) {
+	return p.SearchFiltered(query, kind, offset, "")
+}
+
+func (p *Plugin) SearchFiltered(query string, kind music.SearchKind, offset int, filter string) (*music.SearchResult, error) {
 	var r music.SearchResult
-	err := p.call("search", map[string]any{"query": query, "kind": kind, "offset": offset}, &r)
+	args := map[string]any{"query": query, "kind": kind, "offset": offset}
+	if filter != "" {
+		args["filter"] = filter
+	}
+	err := p.call("search", args, &r)
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +66,14 @@ func (p *Plugin) Search(query string, kind music.SearchKind, offset int) (*music
 		p.stamp(r.Playlists[i].Tracks)
 	}
 	return &r, nil
+}
+
+func (p *Plugin) SearchFilters() ([]music.SearchFilter, error) {
+	var out []music.SearchFilter
+	if err := p.call("searchFilters", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (p *Plugin) Suggest(query string) ([]string, error) {
@@ -342,9 +358,15 @@ func (p *Plugin) RemoteUse(deviceID string) error {
 	return p.call("remoteUse", map[string]string{"deviceId": deviceID}, nil)
 }
 
+func (p *Plugin) RemoteEnqueue(ids []string) error {
+	return p.call("remoteEnqueue", map[string]any{"ids": ids}, nil)
+}
+
 var (
-	_ music.Source   = (*Plugin)(nil)
-	_ music.Recorder = (*Plugin)(nil)
+	_ music.Source           = (*Plugin)(nil)
+	_ music.Recorder         = (*Plugin)(nil)
+	_ music.RemoteEnqueuer   = (*Plugin)(nil)
+	_ music.FilteredSearcher = (*Plugin)(nil)
 )
 
 // hasHeader reports whether headers has name, in any case.

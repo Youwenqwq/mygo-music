@@ -47,8 +47,9 @@ type route struct {
 	// query and kind are what a search page searched for. On a section's page
 	// (pageSection), id is the browse page it's of, "" for Home, and query
 	// which of its sections.
-	query string
-	kind  music.SearchKind
+	query  string
+	kind   music.SearchKind
+	filter string
 }
 
 // app is the state both windows show. Everything in it is read and changed

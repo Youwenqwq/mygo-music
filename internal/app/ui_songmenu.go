@@ -26,6 +26,12 @@ func (a *app) songMenu(c *ui.Context, tr *music.Track, size float32, color ui.Co
 func (a *app) songItems(tr *music.Track, pid string) func(m *ui.Menu) {
 	return func(m *ui.Menu) {
 		lib := a.trackLib(tr)
+		if lib != nil && lib.src.Info().Playback == music.PlaybackRemote && lib.can("remoteEnqueue") {
+			if m.Item(T("Add to Remote Queue")).Chosen() {
+				a.remoteEnqueue(lib, *tr)
+			}
+			m.Separator()
+		}
 		if m.Item(T("Copy Title")).Chosen() {
 			copyText(tr.Name)
 		}
@@ -65,4 +71,21 @@ func (a *app) songItems(tr *music.Track, pid string) func(m *ui.Menu) {
 		}
 		a.playlistItems(m, tr, pid)
 	}
+}
+
+func (a *app) remoteEnqueue(lib *library, tr music.Track) {
+	enq, ok := lib.src.(music.RemoteEnqueuer)
+	if !ok {
+		return
+	}
+	go func() {
+		err := enq.RemoteEnqueue([]string{tr.ID})
+		a.post(func() {
+			if err != nil {
+				a.toast = a.problem(lib, err, T("Couldn't add to remote queue"))
+				return
+			}
+			a.toast = T("Added to remote queue")
+		})
+	}()
 }

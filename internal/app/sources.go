@@ -27,7 +27,7 @@ func N(text string) string { return i18n.N(text) }
 // compiling it, so the first frame shows the source as it stays.
 var capabilities = []string{
 	"signIn", "signOut", "account",
-	"search", "suggest",
+	"search", "searchFilters", "suggest",
 	"playlists", "playlist", "album", "artist", "liked", "recent",
 	"home", "browse",
 	"isLiked", "like", "likeEpisode",
@@ -36,7 +36,7 @@ var capabilities = []string{
 	"shows", "show", "subscribeShow",
 	"stations", "stationNext",
 	"comments", "likeComment", "postComment",
-	"lyrics", "stream",
+	"lyrics", "stream", "remoteEnqueue",
 }
 
 func probeCaps(src music.Source) map[string]bool {
@@ -94,8 +94,11 @@ type library struct {
 	albums    map[string]*albumData
 	shows     map[string]*showData
 	browses   map[string]*browseData
-	searches  map[route]*searchData
-	searched  route // the search last shown, which the sidebar goes back to
+	searches          map[route]*searchData
+	searched          route // the search last shown, which the sidebar goes back to
+	searchFilters     []music.SearchFilter
+	searchFiltersOnce bool
+	searchFiltersBusy bool
 
 	subscribed     []music.Show
 	subscribedOnce bool // what the listener subscribes to was asked
@@ -129,6 +132,7 @@ func (l *library) forget() {
 	l.shows = map[string]*showData{}
 	l.browses = map[string]*browseData{}
 	l.searches = map[route]*searchData{}
+	l.searchFilters, l.searchFiltersOnce, l.searchFiltersBusy = nil, false, false
 	l.liked = nil
 	l.likedList, l.likedPaged, l.likedAt = nil, paged{}, time.Time{}
 	l.savedAlbums, l.savedAlbumsPaged = nil, paged{}
