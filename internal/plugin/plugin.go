@@ -169,12 +169,13 @@ type Plugin struct {
 	// level runs as it starts, and the host functions it calls take mu.
 	starting sync.Mutex
 
-	mu       sync.Mutex // guards what follows
-	settings map[string]string
-	storage  map[string]json.RawMessage
-	granted  bool // the listener let it start programs
-	vm       *vm
-	prompt   func(music.SignInPrompt)
+	mu            sync.Mutex // guards what follows
+	settings      map[string]string
+	storage       map[string]json.RawMessage
+	granted       bool // the listener let it start programs
+	vm            *vm
+	prompt        func(music.SignInPrompt)
+	remoteStateFn func(*music.RemoteState)
 }
 
 // OnSignInPrompt says what to do with what the plugin wants shown as it signs in.
@@ -182,6 +183,14 @@ func (p *Plugin) OnSignInPrompt(show func(music.SignInPrompt)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.prompt = show
+}
+
+// OnRemoteState registers a callback invoked when the plugin pushes a
+// RemoteState update (for example from a WebSocket) via host.emitRemoteState.
+func (p *Plugin) OnRemoteState(fn func(*music.RemoteState)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.remoteStateFn = fn
 }
 
 // Load reads and compiles the plugin in dir, keeping its data in dataDir,
@@ -383,6 +392,7 @@ type vm struct {
 
 	mu       sync.Mutex // guards what follows
 	programs map[*program]bool
+	sockets  map[*wsConn]bool
 	closed   bool
 }
 
@@ -391,6 +401,7 @@ func (v *vm) close() {
 	v.closed = true
 	v.mu.Unlock()
 	v.killPrograms()
+	v.closeSockets()
 	v.api.Close()
 	v.loop.Terminate()
 }
@@ -648,6 +659,12 @@ func (p *Plugin) drop(v *vm) {
 // far as the plugin translated it: its name, settings and sidebar.
 func (p *Plugin) Info() music.Info {
 	info := p.manifest.Info
+	if key := p.manifest.PlaybackSetting; key != "" {
+		switch v := music.Playback(p.Setting(key)); v {
+		case music.PlaybackStream, music.PlaybackRemote:
+			info.Playback = v
+		}
+	}
 	if len(p.locales[i18n.Language()]) == 0 {
 		return info
 	}

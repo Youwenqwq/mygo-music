@@ -288,13 +288,14 @@ type Device struct {
 
 // RemoteState is what a source of PlaybackRemote is playing.
 type RemoteState struct {
-	Playing  bool   `json:"playing"`
-	TrackID  string `json:"trackId,omitempty"`
-	Track    *Track `json:"track,omitempty"`
-	Position int64  `json:"position"` // milliseconds
-	Duration int64  `json:"duration"` // milliseconds
-	Volume   int    `json:"volume"`   // 0 to 100
-	Device   string `json:"device,omitempty"`
+	Playing  bool    `json:"playing"`
+	TrackID  string  `json:"trackId,omitempty"`
+	Track    *Track  `json:"track,omitempty"`
+	Queue    []Track `json:"queue,omitempty"`
+	Position int64   `json:"position"` // milliseconds
+	Duration int64   `json:"duration"` // milliseconds
+	Volume   int     `json:"volume"`   // 0 to 100
+	Device   string  `json:"device,omitempty"`
 }
 
 // Playback is how a source's tracks get heard.
@@ -331,11 +332,12 @@ type SettingOption struct {
 
 // Info is how a source introduces itself.
 type Info struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Version  string    `json:"version,omitempty"`
-	Playback Playback  `json:"playback"`
-	Settings []Setting `json:"settings,omitempty"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Version         string    `json:"version,omitempty"`
+	Playback        Playback  `json:"playback"`
+	PlaybackSetting string    `json:"playbackSetting,omitempty"`
+	Settings        []Setting `json:"settings,omitempty"`
 	// Navigation is the sidebar while the source is active, in this order. With
 	// none, the sidebar has an entry for each of the app's pages the source can do.
 	Navigation []NavItem `json:"navigation,omitempty"`

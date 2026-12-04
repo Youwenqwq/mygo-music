@@ -680,6 +680,7 @@ func (a *app) saveSetting(lib *library, key, value string, done func(error)) {
 			lib.needsSetup, lib.askedSetup, lib.setupReason = false, false, ""
 			a.libraryChanged(lib)
 			a.loadAccount(lib)
+			a.syncRemoteObserver()
 		})
 	}()
 }

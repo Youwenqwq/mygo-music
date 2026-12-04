@@ -116,9 +116,10 @@ func newFakeSource(id string) *fakeSource {
 	for _, name := range capabilities {
 		s.caps[name] = true
 	}
-	// searchFilters triggers an extra async fetch on search pages; enable it
-	// explicitly in tests that exercise filtered search.
+	// searchFilters and remoteDevices trigger extra async fetches; enable them
+	// explicitly in tests that exercise those features.
 	delete(s.caps, "searchFilters")
+	delete(s.caps, "remoteDevices")
 	return s
 }
 

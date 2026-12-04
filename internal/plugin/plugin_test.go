@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"mygo-music/internal/i18n"
 	"mygo-music/internal/music"
 )
@@ -718,5 +720,83 @@ func TestLoadKeepsToItsFolders(t *testing.T) {
 			p.Close()
 			t.Errorf("loaded %s", manifest)
 		}
+	}
+}
+
+// A plugin declaring playbackSetting switches Info().Playback dynamically
+// between stream and remote as that setting changes.
+func TestPluginPlaybackSetting(t *testing.T) {
+	p := load(t, `{"id":"hybrid","name":"Hybrid","playback":"stream","playbackSetting":"mode"}`, `
+export function setSetting() {}
+`)
+	if got := p.Info().Playback; got != music.PlaybackStream {
+		t.Fatalf("default playback = %q, want stream", got)
+	}
+	if err := p.SetSetting("mode", "remote"); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Info().Playback; got != music.PlaybackRemote {
+		t.Fatalf("after switching to remote = %q, want remote", got)
+	}
+	if err := p.SetSetting("mode", "stream"); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Info().Playback; got != music.PlaybackStream {
+		t.Fatalf("after switching back to stream = %q, want stream", got)
+	}
+}
+
+// A plugin with network permission can connect over host.ws and push updates
+// immediately through host.emitRemoteState.
+func TestWebSocketAndEmitRemoteState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close(websocket.StatusNormalClosure, "")
+		_, msg, err := c.Read(r.Context())
+		if err != nil {
+			return
+		}
+		_ = c.Write(r.Context(), websocket.MessageText, []byte("echo:"+string(msg)))
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	p := load(t, `{"id":"ws","name":"WS","playback":"remote","permissions":{"network":["*"]}}`, `
+export async function suggest({ query }) {
+  const ws = await host.ws(query);
+  await ws.send("hi");
+  const reply = await ws.recv();
+  ws.close();
+  host.emitRemoteState({
+    playing: true,
+    trackId: "t1",
+    track: { id: "t1", name: reply, duration: 1000 },
+    position: -400,
+    duration: 1000,
+    volume: 80
+  });
+  return [reply];
+}
+`)
+	gotCh := make(chan *music.RemoteState, 1)
+	p.OnRemoteState(func(st *music.RemoteState) { gotCh <- st })
+
+	out, err := p.Suggest(wsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0] != "echo:hi" {
+		t.Fatalf("ws reply = %q, want [echo:hi]", out)
+	}
+	select {
+	case st := <-gotCh:
+		if st == nil || st.Track == nil || st.Track.Name != "echo:hi" || st.Track.Source != "ws" || st.Position != -400 {
+			t.Fatalf("emitted state = %+v", st)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not receive emitted RemoteState")
 	}
 }

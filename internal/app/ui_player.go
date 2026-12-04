@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
+	"mygo-music/internal/music"
 	"mygo-music/internal/player"
 )
 
@@ -462,7 +463,148 @@ func (a *app) playerBar(c *ui.Context) {
 			if iconButton(c.Key("queue"), iconQueue, 16, p.muted, T("Queue")).Clicked() && tr != nil {
 				a.nowPlaying, a.npPane = true, paneQueue
 			}
+			a.deviceButton(c)
 			a.volumeButton(c, p.text.Alpha(0.75))
 		})
 	})
+}
+
+// deviceButton lets the listener switch between local streaming and remote
+// playback devices/rooms for sources that support remoteDevices or playbackSetting.
+func (a *app) deviceButton(c *ui.Context) {
+	lib := a.library
+	if lib == nil {
+		return
+	}
+	info := lib.src.Info()
+	hasDevices := lib.can("remoteDevices")
+	hasHybrid := info.PlaybackSetting != "" && lib.can("stream")
+	if !hasDevices && !hasHybrid {
+		return
+	}
+	if hasDevices && !lib.devicesBusy && time.Since(lib.devicesAt) > 15*time.Second && !lib.signedOut() && !lib.needsSetup {
+		a.loadDevices(lib)
+	}
+	color := a.pal.muted
+	if info.Playback == music.PlaybackRemote {
+		color = a.pal.accent
+	}
+	b := iconButton(c.Key("devices"), iconDevices, 16, color, T("Playback Output"))
+	b.Menu(func(m *ui.Menu) {
+		if hasHybrid {
+			label := T("This Computer")
+			if info.Playback == music.PlaybackStream {
+				label = "✓ " + label
+			}
+			if m.Item(label).Chosen() {
+				a.switchPlaybackMode(lib, music.PlaybackStream)
+			}
+			if hasDevices {
+				m.Separator()
+			}
+		}
+		if hasDevices {
+			if len(lib.devices) == 0 {
+				msg := T("No remote devices")
+				if lib.devicesBusy {
+					msg = T("Loading devices…")
+				}
+				m.Item(msg).Disabled(true)
+				return
+			}
+			for _, dev := range lib.devices {
+				label := dev.Name
+				if info.Playback == music.PlaybackRemote && dev.Active {
+					label = "✓ " + label
+				}
+				if m.Item(label).Chosen() {
+					a.selectRemoteDevice(lib, dev)
+				}
+			}
+			if info.Playback == music.PlaybackRemote && lib.can("stream") {
+				m.Separator()
+				label := T("Play Audio Here")
+				if a.pl.RemoteAudio() {
+					label = "✓ " + label
+				}
+				if m.Item(label).Chosen() {
+					on := !a.pl.RemoteAudio()
+					a.pl.SetRemoteAudio(on)
+					if on {
+						a.toast = T("Playing room audio here")
+					} else {
+						a.toast = T("Stopped local room audio")
+					}
+				}
+			}
+		}
+	})
+}
+
+func (a *app) loadDevices(lib *library) {
+	if lib.devicesBusy {
+		return
+	}
+	lib.devicesBusy = true
+	go func() {
+		devs, err := lib.src.RemoteDevices()
+		a.post(func() {
+			lib.devicesBusy = false
+			lib.devicesAt = time.Now()
+			if err == nil {
+				lib.devices = devs
+			}
+		})
+	}()
+}
+
+func (a *app) switchPlaybackMode(lib *library, mode music.Playback) {
+	key := lib.src.Info().PlaybackSetting
+	if key == "" {
+		return
+	}
+	go func() {
+		err := lib.src.SetSetting(key, string(mode))
+		a.post(func() {
+			if err != nil {
+				a.toast = a.problem(lib, err, T("Couldn't switch playback output"))
+				return
+			}
+			if mode == music.PlaybackStream {
+				a.pl.DetachRemote()
+				a.toast = T("This Computer")
+			} else {
+				a.pl.SwitchToRemote(lib.src)
+			}
+		})
+	}()
+}
+
+func (a *app) selectRemoteDevice(lib *library, dev music.Device) {
+	key := lib.src.Info().PlaybackSetting
+	go func() {
+		if lib.can("remoteUse") {
+			if err := lib.src.RemoteUse(dev.ID); err != nil {
+				a.post(func() {
+					a.toast = a.problem(lib, err, T("Couldn't switch playback output"))
+				})
+				return
+			}
+		}
+		if key != "" && lib.src.Info().Playback != music.PlaybackRemote {
+			if err := lib.src.SetSetting(key, string(music.PlaybackRemote)); err != nil {
+				a.post(func() {
+					a.toast = a.problem(lib, err, T("Couldn't switch playback output"))
+				})
+				return
+			}
+		}
+		a.post(func() {
+			for i := range lib.devices {
+				lib.devices[i].Active = lib.devices[i].ID == dev.ID
+			}
+			a.pl.SwitchToRemote(lib.src)
+			a.toast = dev.Name
+		})
+	}()
 }

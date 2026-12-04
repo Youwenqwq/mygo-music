@@ -5,6 +5,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/audio"
+
 	"mygo-music/internal/i18n"
 	"mygo-music/internal/music"
 )
@@ -17,6 +19,16 @@ import (
 const (
 	// remotePollEvery is how often a playing source is asked how it's going.
 	remotePollEvery = time.Second
+	// remoteIdlePollEvery is how often an observed remote source is checked
+	// while paused or idle so external plays, skips or clears still sync.
+	remoteIdlePollEvery = 2 * time.Second
+	// remoteIdleErrorEvery backs off passive polling while a source is unreachable.
+	remoteIdleErrorEvery = 5 * time.Second
+	// remoteAudioDrift is how far local follow-audio may drift from the remote
+	// room timeline (after subtracting learned output latency) before resyncing.
+	remoteAudioDrift = 150 * time.Millisecond
+	// remoteAudioSettle avoids sampling drift immediately after a seek.
+	remoteAudioSettle = 300 * time.Millisecond
 	// remoteGrace is how many answers a source may still speak of what it
 	// played before, having been told to play something else.
 	remoteGrace = 4
@@ -169,8 +181,9 @@ func (p *Player) remoteQueue(source string, at int) ([]string, int) {
 	return ids, start
 }
 
-// remotePosition is where the track is by the last answer and the clock.
-func (p *Player) remotePosition() time.Duration {
+// remoteTimelinePosition is the unclamped position on the remote timeline,
+// which may be negative during a start-lead prebuffer window.
+func (p *Player) remoteTimelinePosition() time.Duration {
 	r := p.remote
 	pos := r.pos
 	if r.running {
@@ -184,6 +197,16 @@ func (p *Player) remotePosition() time.Duration {
 	return pos
 }
 
+// remotePosition is where the track is by the last answer and the clock,
+// clamped at 0 for UI rendering.
+func (p *Player) remotePosition() time.Duration {
+	pos := p.remoteTimelinePosition()
+	if pos < 0 {
+		return 0
+	}
+	return pos
+}
+
 // remoteToggle pauses or plays on.
 func (p *Player) remoteToggle() {
 	r := p.remote
@@ -192,12 +215,14 @@ func (p *Player) remoteToggle() {
 		r.at, r.command = p.now(), p.now()
 		p.playing = false
 		p.command(r.src, r.src.RemotePause)
+		p.syncRemoteAudio()
 		p.sync()
 		return
 	}
 	p.playing = true
 	r.running, r.at, r.command = true, p.now(), p.now()
 	p.command(r.src, r.src.RemoteResume)
+	p.syncRemoteAudio()
 	p.remotePoll(r)
 	p.sync()
 }
@@ -210,6 +235,7 @@ func (p *Player) remoteSeek(t time.Duration) {
 	src := r.src
 	ms := t.Milliseconds()
 	p.command(src, func() error { return src.RemoteSeek(ms) })
+	p.syncRemoteAudio()
 	p.sync()
 }
 
@@ -287,6 +313,10 @@ func (p *Player) remoteAnswered(r *remote, st *music.RemoteState, err error) {
 			p.remotePoll(r)
 			return
 		}
+		if p.remoteObserved == r.src {
+			p.remoteCleared(r)
+			return
+		}
 		p.remoteEnded(r)
 	case st.TrackID != "" && st.TrackID != p.track.ID:
 		if waiting {
@@ -305,12 +335,20 @@ func (p *Player) remoteAnswered(r *remote, st *music.RemoteState, err error) {
 			end = p.track.Length()
 		}
 		if r.near || end > 0 && pos >= end-remoteEndZone {
+			if p.remoteObserved == r.src {
+				p.remoteCleared(r)
+				return
+			}
 			p.remoteEnded(r)
 			return
 		}
 		// Paused there, by the listener at the other end.
 		r.pos, r.at, r.running = pos, p.now(), false
 		p.playing = false
+		if p.track != nil {
+			p.syncRemoteQueue(*p.track, st)
+		}
+		p.syncRemoteAudio()
 		p.sync()
 		p.post(func() {})
 	default:
@@ -348,6 +386,10 @@ func (p *Player) remoteGoes(r *remote, st *music.RemoteState, settling bool) {
 	if d := pos - before; d > remoteDrift || d < -remoteDrift {
 		shown = true
 	}
+	if p.track != nil && p.syncRemoteQueue(*p.track, st) {
+		shown = true
+	}
+	p.syncRemoteAudio()
 	if shown {
 		p.sync()
 		p.post(func() {})
@@ -421,16 +463,377 @@ func (p *Player) followTrack(r *remote, t music.Track, st *music.RemoteState) {
 	p.track = &t
 	p.err = ""
 	p.lyrics, p.lyricsLoaded = nil, false
-	r.seen, r.near, r.polls = true, false, 0
+	r.started, r.seen, r.near, r.polls = true, true, false, 0
 	r.pos, r.at, r.running = time.Duration(st.Position)*time.Millisecond, p.now(), st.Playing
 	r.duration = time.Duration(st.Duration) * time.Millisecond
 	p.playing = st.Playing
+	p.syncRemoteQueue(t, st)
 	p.announce(&t, nil)
 	p.refill()
 	p.loadCover(gen, &t)
 	p.loadLyrics(gen, r.src, t)
 	p.recorded = ""
 	p.record()
+	p.syncRemoteAudio()
 	p.remotePoll(r)
 	p.sync()
+}
+
+// RemoteAudio reports whether local audio mirroring is enabled for remote playback.
+func (p *Player) RemoteAudio() bool { return p.remoteAudio }
+
+// SetRemoteAudio turns local audio mirroring on or off for remote playback.
+func (p *Player) SetRemoteAudio(on bool) {
+	if p.remoteAudio == on {
+		return
+	}
+	p.remoteAudio = on
+	if !on {
+		if p.remote != nil {
+			p.stopAudio()
+		}
+		return
+	}
+	p.syncRemoteAudio()
+}
+
+// syncRemoteAudio mirrors the current remote track through the local audio
+// engine when RemoteAudio is enabled and the source can stream.
+func (p *Player) syncRemoteAudio() {
+	if !p.remoteAudio || p.remote == nil || p.track == nil {
+		if p.remote != nil && (p.out != nil || p.remoteAudioID != "") {
+			p.stopAudio()
+		}
+		return
+	}
+	// Wait until the remote source has confirmed real playback before mirroring audio.
+	if !p.remote.seen || (p.remote.duration == 0 && p.remoteTimelinePosition() <= 0) {
+		if p.out != nil {
+			p.out.Pause()
+		}
+		return
+	}
+	src := p.remote.src
+	if src == nil || !src.Can("stream") {
+		return
+	}
+
+	if p.remoteAudioID != p.track.ID {
+		p.stopAudio()
+		t := *p.track
+		p.remoteAudioID = t.ID
+		audioGen := p.remoteAudioGen
+		quality := music.Qualities[len(music.Qualities)/2]
+		if p.Quality != nil {
+			quality = p.Quality()
+		}
+		go func() {
+			info, s, err := p.open(src, t, quality, nil)
+			p.post(func() {
+				if err != nil || audioGen != p.remoteAudioGen || !p.remoteAudio || p.remote == nil || p.track == nil || p.track.ID != t.ID {
+					if s != nil {
+						s.Close()
+					}
+					if audioGen == p.remoteAudioGen && p.remoteAudioID == t.ID {
+						p.remoteAudioID = ""
+					}
+					return
+				}
+				p.stream, p.info = s, info
+				p.gain = normGain(info)
+				p.watch = &watched{stream: s, now: p.now, ended: func() { p.post(func() {}) }}
+				p.out = audio.NewPlayer(p.watch)
+				target := p.remoteTimelinePosition()
+				level := 1.0
+				if target > 0 {
+					level = 0
+				}
+				p.fade.attach(p.out, level)
+				p.applyGain()
+				if target < 0 {
+					// Prebuffer paused at 0 and start precisely when the lead window ends.
+					p.remoteAudioLeadPending = true
+					wait := -target
+					p.after(wait, func() {
+						p.post(func() {
+							if audioGen != p.remoteAudioGen || !p.remoteAudio || p.out == nil {
+								return
+							}
+							p.remoteAudioLeadPending = false
+							if p.playing {
+								p.out.Play()
+								p.remoteAudioSyncedAt = p.now()
+							}
+						})
+					})
+					return
+				}
+				if target > 100*time.Millisecond {
+					p.out.Seek(target)
+					p.remoteAudioSyncedAt = p.now()
+				}
+				if p.playing {
+					p.out.Play()
+					p.fade.fade(1, fadeIn, nil)
+				}
+			})
+		}()
+		return
+	}
+
+	if p.out == nil {
+		return
+	}
+	if !p.playing {
+		p.out.Pause()
+		return
+	}
+	target := p.remoteTimelinePosition()
+	if target < 0 {
+		// Still in start-lead window: stay paused at 0 until scheduled start.
+		p.out.Pause()
+		return
+	}
+	if p.remoteAudioLeadPending {
+		p.remoteAudioLeadPending = false
+	}
+	p.out.Play()
+	if p.now().Sub(p.remoteAudioSyncedAt) < remoteAudioSettle {
+		return
+	}
+	rawDrift := target - p.out.Position()
+	if !p.remoteAudioBaselineSet {
+		if rawDrift >= -time.Second && rawDrift <= time.Second {
+			p.remoteAudioBaseline = rawDrift
+			p.remoteAudioBaselineSet = true
+			return
+		}
+		p.out.Seek(target)
+		p.remoteAudioSyncedAt = p.now()
+		return
+	}
+	effDrift := rawDrift - p.remoteAudioBaseline
+	if effDrift > remoteAudioDrift || effDrift < -remoteAudioDrift {
+		seekTo := target + p.remoteAudioBaseline
+		if seekTo < 0 {
+			seekTo = 0
+		}
+		p.out.Seek(seekTo)
+		p.remoteAudioBaselineSet = false
+		p.remoteAudioSyncedAt = p.now()
+	}
+}
+
+// PushRemoteState delivers a push-based RemoteState update (for example from a
+// plugin WebSocket) immediately without waiting for the next poll tick.
+func (p *Player) PushRemoteState(src music.Source, st *music.RemoteState) {
+	if src == nil || p.remoteObserved != src {
+		return
+	}
+	p.applyObservedRemote(src, st)
+}
+
+// ObserveRemote passively polls a PlaybackRemote source even while paused or
+// idle so remote plays, skips, pauses, clears and queue updates stay in sync.
+// Pass nil to stop observing.
+func (p *Player) ObserveRemote(src music.Source) {
+	if src == p.remoteObserved {
+		return
+	}
+	p.remoteObserved = src
+	p.remoteWatchGen++
+	if src != nil {
+		p.scheduleRemoteWatch(src, p.remoteWatchGen, 0)
+	}
+}
+
+// DetachRemote stops observing and detaches from any remote playback session
+// without pausing the remote device itself (used when switching back to local
+// streaming playback).
+func (p *Player) DetachRemote() {
+	p.remoteObserved = nil
+	p.remoteWatchGen++
+	if p.remote != nil {
+		p.gen++
+		p.stopAudio()
+		p.remote = nil
+		p.playing = false
+		p.loading = false
+		p.err = ""
+		p.sync()
+		p.post(func() {})
+	}
+}
+
+// SwitchToRemote stops any active local playback, resets the remote session,
+// and immediately fetches the newly selected remote device/room's state.
+func (p *Player) SwitchToRemote(src music.Source) {
+	p.gen++
+	p.stop()
+	p.playing = false
+	p.loading = false
+	p.err = ""
+	p.track = nil
+	p.queue, p.order, p.at = nil, nil, -1
+	p.remoteObserved = src
+	p.remoteWatchGen++
+	p.sync()
+	p.post(func() {})
+	if src != nil {
+		p.scheduleRemoteWatch(src, p.remoteWatchGen, 0)
+	}
+}
+
+func (p *Player) scheduleRemoteWatch(src music.Source, gen int, delay time.Duration) {
+	if gen != p.remoteWatchGen || p.remoteObserved != src || src == nil {
+		return
+	}
+	p.after(delay, func() {
+		st, err := src.RemoteState()
+		quiet := p.Quiet
+		if quiet == nil {
+			quiet = p.post
+		}
+		quiet(func() {
+			if gen != p.remoteWatchGen || p.remoteObserved != src {
+				return
+			}
+			// High-frequency remotePoll already handles updates while playing.
+			if p.remote != nil && p.remote.src == src && p.playing {
+				p.scheduleRemoteWatch(src, gen, remoteIdlePollEvery)
+				return
+			}
+			if err != nil {
+				p.scheduleRemoteWatch(src, gen, remoteIdleErrorEvery)
+				return
+			}
+			p.applyObservedRemote(src, st)
+			if gen == p.remoteWatchGen && p.remoteObserved == src {
+				p.scheduleRemoteWatch(src, gen, remoteIdlePollEvery)
+			}
+		})
+	})
+}
+
+func (p *Player) applyObservedRemote(src music.Source, st *music.RemoteState) {
+	// Never interrupt local audio that is actively playing from another source.
+	if p.out != nil && p.remote == nil && p.playing {
+		return
+	}
+	srcID := src.Info().ID
+	if p.track != nil && p.track.Source != srcID && p.playing {
+		return
+	}
+
+	if st == nil {
+		if p.remote != nil && p.remote.src == src {
+			p.remoteCleared(p.remote)
+		}
+		return
+	}
+
+	r := p.remote
+	if r == nil || r.src != src {
+		if st.Track == nil {
+			return
+		}
+		r = &remote{src: src}
+		p.remote = r
+	}
+
+	if p.track == nil || (st.TrackID != "" && st.TrackID != p.track.ID) {
+		if st.Track == nil {
+			return
+		}
+		t := *st.Track
+		if t.ID == "" {
+			t.ID = st.TrackID
+		}
+		if t.Source == "" {
+			t.Source = srcID
+		}
+		p.followTrack(r, t, st)
+		p.post(func() {})
+		return
+	}
+
+	changed := false
+	pos := time.Duration(st.Position) * time.Millisecond
+	dur := time.Duration(st.Duration) * time.Millisecond
+	if dur > 0 && dur != r.duration {
+		r.duration = dur
+		changed = true
+	}
+	if st.Playing != p.playing {
+		p.playing = st.Playing
+		r.started, r.seen = true, true
+		r.pos, r.at, r.running = pos, p.now(), st.Playing
+		p.err = ""
+		changed = true
+		if st.Playing {
+			p.remotePoll(r)
+		}
+	} else if d := pos - r.pos; d > remoteDrift || d < -remoteDrift {
+		r.pos, r.at = pos, p.now()
+		changed = true
+	}
+	if p.track != nil && p.syncRemoteQueue(*p.track, st) {
+		changed = true
+	}
+	p.syncRemoteAudio()
+	if changed {
+		p.sync()
+		p.post(func() {})
+	}
+}
+
+func (p *Player) remoteCleared(r *remote) {
+	changed := p.playing || r.running || len(p.queue) > 0 || p.err != "" || p.out != nil
+	p.stopAudio()
+	p.playing, r.running = false, false
+	r.pos, r.at, r.near = 0, p.now(), false
+	p.err = ""
+	if len(p.queue) > 0 {
+		p.queue, p.order, p.at = nil, nil, -1
+	}
+	if changed {
+		p.sync()
+		p.post(func() {})
+	}
+}
+
+// syncRemoteQueue mirrors the remote source's authoritative queue ([current, ...upNext])
+// into Player.queue when st.Queue is provided (non-nil). Returns true if the queue changed.
+func (p *Player) syncRemoteQueue(cur music.Track, st *music.RemoteState) bool {
+	if st == nil || st.Queue == nil {
+		return false
+	}
+	desired := make([]music.Track, 0, 1+len(st.Queue))
+	desired = append(desired, cur)
+	for _, t := range st.Queue {
+		if t.Source == "" {
+			t.Source = cur.Source
+		}
+		desired = append(desired, t)
+	}
+	if p.at == 0 && len(p.queue) == len(desired) && len(p.order) == len(desired) {
+		same := true
+		for i := range desired {
+			if p.order[i] != i || p.queue[i].ID != desired[i].ID || p.queue[i].Source != desired[i].Source {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false
+		}
+	}
+	order := make([]int, len(desired))
+	for i := range desired {
+		order[i] = i
+	}
+	p.queue = desired
+	p.order = order
+	p.at = 0
+	return true
 }

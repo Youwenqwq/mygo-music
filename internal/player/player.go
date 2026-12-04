@@ -86,7 +86,18 @@ type Player struct {
 
 	// remote is set while the current track is a PlaybackRemote source's,
 	// which plays it elsewhere: see remote.go.
-	remote *remote
+	remote         *remote
+	remoteObserved music.Source
+	remoteWatchGen int
+	// remoteAudio mirrors a PlaybackRemote source through the local audio
+	// engine using Stream, so the listener can hear the remote room locally.
+	remoteAudio            bool
+	remoteAudioGen         int
+	remoteAudioID          string
+	remoteAudioBaseline    time.Duration
+	remoteAudioBaselineSet bool
+	remoteAudioSyncedAt    time.Time
+	remoteAudioLeadPending bool
 	// after runs fn after d, on another goroutine; tests replace it.
 	after func(d time.Duration, fn func())
 	now   func() time.Time
@@ -534,7 +545,7 @@ func (p *Player) Seek(t time.Duration) {
 func (p *Player) SetVolume(v float64) {
 	p.volume = v
 	p.applyGain()
-	if p.remote != nil {
+	if p.remote != nil && !p.remoteAudio {
 		p.remoteVolume(v)
 	}
 }
@@ -600,16 +611,27 @@ func (p *Player) Levels() ([Bands]float32, bool) {
 	return spec.at(frame)
 }
 
-func (p *Player) stop() {
+func (p *Player) stopAudio() {
+	p.remoteAudioGen++
+	p.remoteAudioID = ""
+	p.remoteAudioBaseline = 0
+	p.remoteAudioBaselineSet = false
+	p.remoteAudioSyncedAt = time.Time{}
+	p.remoteAudioLeadPending = false
 	if out := p.out; out != nil {
 		// Paused first, it fades out over a few milliseconds, rather than
 		// stopping with a click.
 		out.Pause()
 		time.AfterFunc(100*time.Millisecond, out.Close)
 	}
-	p.out, p.stream, p.watch, p.info, p.remote = nil, nil, nil, nil, nil
+	p.out, p.stream, p.watch, p.info = nil, nil, nil, nil
 	p.seeking = false
 	p.fade.attach(nil, 1)
+}
+
+func (p *Player) stop() {
+	p.stopAudio()
+	p.remote = nil
 }
 
 // Which way a load goes past a track that can't play: on to the next, back to

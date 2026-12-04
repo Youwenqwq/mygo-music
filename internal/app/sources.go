@@ -36,7 +36,7 @@ var capabilities = []string{
 	"shows", "show", "subscribeShow",
 	"stations", "stationNext",
 	"comments", "likeComment", "postComment",
-	"lyrics", "stream", "remoteEnqueue",
+	"lyrics", "stream", "remoteEnqueue", "remoteDevices", "remoteUse",
 }
 
 func probeCaps(src music.Source) map[string]bool {
@@ -112,6 +112,10 @@ type library struct {
 
 	savedAlbums      []music.Album
 	savedAlbumsPaged paged
+
+	devices     []music.Device
+	devicesBusy bool
+	devicesAt   time.Time
 }
 
 func newLibrary(src music.Source) *library {
@@ -138,6 +142,7 @@ func (l *library) forget() {
 	l.savedAlbums, l.savedAlbumsPaged = nil, paged{}
 	l.subscribed, l.subscribedOnce = nil, false
 	l.stations, l.stationsOnce = nil, false
+	l.devices, l.devicesBusy, l.devicesAt = nil, false, time.Time{}
 }
 
 // can reports whether the source does what's named.
@@ -193,6 +198,9 @@ func (a *app) boot() {
 
 // startLibrary loads what the sidebar and Home show of a source, once.
 func (a *app) startLibrary(lib *library) {
+	if lib == a.library {
+		a.syncRemoteObserver()
+	}
 	if lib.started {
 		return
 	}
@@ -200,6 +208,26 @@ func (a *app) startLibrary(lib *library) {
 	a.loadAccount(lib)
 	a.loadMine(lib)
 	a.loadHome(lib)
+}
+
+func (a *app) syncRemoteObserver() {
+	if a.pl == nil {
+		return
+	}
+	type remotePusher interface {
+		OnRemoteState(func(*music.RemoteState))
+	}
+	if lib := a.library; lib != nil && lib.src.Info().Playback == music.PlaybackRemote {
+		if pusher, ok := lib.src.(remotePusher); ok {
+			src := lib.src
+			pusher.OnRemoteState(func(st *music.RemoteState) {
+				a.post(func() { a.pl.PushRemoteState(src, st) })
+			})
+		}
+		a.pl.ObserveRemote(lib.src)
+		return
+	}
+	a.pl.ObserveRemote(nil)
 }
 
 // activate makes lib the active source: its sidebar and pages show.

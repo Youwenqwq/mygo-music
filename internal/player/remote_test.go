@@ -621,3 +621,95 @@ func TestRemoteFollowsExternalTrack(t *testing.T) {
 		t.Fatalf("position = %v, want 12s", r.p.Position())
 	}
 }
+
+// An observed remote source syncs track switches, queue updates, remote clears
+// and resumes even while the local player is idle or paused.
+func TestObserveRemoteSyncsPausedClearedAndQueue(t *testing.T) {
+	r := &remoteRig{
+		t:      t,
+		src:    &remoteFake{cmd: make(chan string, 64)},
+		posted: make(chan func(), 64),
+		quiet:  make(chan func(), 64),
+		now:    time.Unix(1000, 0),
+	}
+	r.p = New(func(fn func()) { r.posted <- fn })
+	r.p.Quiet = func(fn func()) { r.quiet <- fn }
+	r.p.Source = func(id string) music.Source {
+		if id == "remote" {
+			return r.src
+		}
+		return nil
+	}
+	r.p.now = func() time.Time { return r.now }
+	r.p.after = func(d time.Duration, fn func()) { r.polls = append(r.polls, fn) }
+
+	// 1. Idle player observes a remote room playing track A with [B, C] up next.
+	r.src.set(&music.RemoteState{
+		Playing:  true,
+		TrackID:  "a",
+		Track:    &music.Track{ID: "a", Name: "Song A", Duration: 200000},
+		Queue:    []music.Track{{ID: "b", Name: "Song B"}, {ID: "c", Name: "Song C"}},
+		Position: 5000,
+		Duration: 200000,
+	}, nil)
+	r.p.ObserveRemote(r.src)
+	r.poll(0)
+	if cur := r.p.Current(); cur == nil || cur.ID != "a" || !r.p.Playing() {
+		t.Fatalf("after initial observe: cur=%+v playing=%v", cur, r.p.Playing())
+	}
+	if q := r.p.Queue(); len(q) != 3 || q[0].ID != "a" || q[1].ID != "b" || q[2].ID != "c" {
+		t.Fatalf("queue = %+v, want [a b c]", q)
+	}
+
+	// 2. Remote room clears queue and stops (st == nil).
+	r.src.set(nil, nil)
+	// Drain any queued polls (high-freq + watch).
+	r.poll(time.Second)
+	if r.p.Playing() || len(r.p.Queue()) != 0 {
+		t.Fatalf("after clear: playing=%v queue=%d", r.p.Playing(), len(r.p.Queue()))
+	}
+
+	// 3. While paused/cleared, someone else starts track D remotely: passive watch picks it up.
+	r.src.set(&music.RemoteState{
+		Playing:  true,
+		TrackID:  "d",
+		Track:    &music.Track{ID: "d", Name: "Song D", Duration: 150000},
+		Queue:    []music.Track{},
+		Position: 3000,
+		Duration: 150000,
+	}, nil)
+	if !r.poll(2 * time.Second) {
+		t.Fatal("expected passive watch poll to remain scheduled after clear")
+	}
+	if cur := r.p.Current(); cur == nil || cur.ID != "d" || !r.p.Playing() {
+		t.Fatalf("after remote restart: cur=%+v playing=%v", cur, r.p.Playing())
+	}
+	if q := r.p.Queue(); len(q) != 1 || q[0].ID != "d" {
+		t.Fatalf("queue after restart = %+v, want [d]", q)
+	}
+
+	// 4. Switching to another room via SwitchToRemote immediately fetches the new room's track
+	//    without getting stuck behind an older watch timer.
+	r.src.set(&music.RemoteState{
+		Playing:  true,
+		TrackID:  "room2-track",
+		Track:    &music.Track{ID: "room2-track", Name: "Room 2 Song", Duration: 100000},
+		Queue:    []music.Track{},
+		Position: 1000,
+		Duration: 100000,
+	}, nil)
+	r.p.SwitchToRemote(r.src)
+	// Drain stale polls until the fresh SwitchToRemote poll executes.
+	for r.p.Current() == nil && len(r.polls) > 0 {
+		r.poll(0)
+	}
+	if cur := r.p.Current(); cur == nil || cur.ID != "room2-track" || !r.p.Playing() {
+		t.Fatalf("after SwitchToRemote: cur=%+v playing=%v", cur, r.p.Playing())
+	}
+
+	// 5. DetachRemote stops following and clears playing state without pausing the remote device.
+	r.p.DetachRemote()
+	if r.p.Playing() || r.p.remote != nil {
+		t.Fatalf("after DetachRemote: playing=%v remote=%v", r.p.Playing(), r.p.remote)
+	}
+}

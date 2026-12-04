@@ -24,6 +24,7 @@ import (
 
 	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/webapi"
+	"github.com/coder/websocket"
 
 	"mygo-music/internal/i18n"
 	"mygo-music/internal/music"
@@ -153,6 +154,8 @@ func (p *Plugin) installHost(v *vm) error {
 		"waitForRedirect": moejs.NativeFunc(p.waitForRedirect(v)),
 		"webSignIn":       moejs.NativeFunc(p.webSignIn(v)),
 		"spawn":           moejs.NativeFunc(p.spawn(v)),
+		"ws":              moejs.NativeFunc(p.connectWS(v)),
+		"emitRemoteState": moejs.NativeFunc(p.emitRemoteState(v)),
 	})
 }
 
@@ -492,4 +495,178 @@ type logWriter struct{ id string }
 func (w logWriter) Write(b []byte) (int, error) {
 	log.Printf("plugin %s: %s", w.id, strings.TrimRight(string(b), "\n"))
 	return len(b), nil
+}
+
+// emitRemoteState lets a plugin push a RemoteState (or null) to the app
+// immediately (e.g. upon receiving a WebSocket playback event).
+func (p *Plugin) emitRemoteState(v *vm) native {
+	return func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		var st *music.RemoteState
+		arg := moejs.Arg(args, 0)
+		if !arg.IsUndefined() && !arg.IsNull() {
+			var parsed music.RemoteState
+			if err := v.rt.ToGoInto(arg, &parsed); err != nil {
+				return moejs.Undefined(), err
+			}
+			if parsed.Track != nil {
+				parsed.Track.Source = p.manifest.ID
+				if parsed.Track.ID == "" {
+					parsed.Track.ID = parsed.TrackID
+				}
+			}
+			if len(parsed.Queue) > 0 {
+				p.stamp(parsed.Queue)
+			}
+			st = &parsed
+		}
+		p.mu.Lock()
+		fn := p.remoteStateFn
+		p.mu.Unlock()
+		if fn != nil {
+			fn(st)
+		}
+		return moejs.Undefined(), nil
+	}
+}
+
+type wsConn struct {
+	conn   *websocket.Conn
+	cancel context.CancelFunc
+	v      *vm
+	once   sync.Once
+}
+
+func (c *wsConn) close() {
+	c.once.Do(func() {
+		c.v.mu.Lock()
+		delete(c.v.sockets, c)
+		c.v.mu.Unlock()
+		c.cancel()
+		c.conn.Close(websocket.StatusNormalClosure, "")
+	})
+}
+
+func (v *vm) closeSockets() {
+	v.mu.Lock()
+	conns := make([]*wsConn, 0, len(v.sockets))
+	for c := range v.sockets {
+		conns = append(conns, c)
+	}
+	v.sockets = nil
+	v.mu.Unlock()
+	for _, c := range conns {
+		c.cancel()
+		c.conn.Close(websocket.StatusNormalClosure, "")
+	}
+}
+
+// connectWS opens a WebSocket subject to permissions.network and resolves to
+// { send(text), recv(), close() }.
+func (p *Plugin) connectWS(v *vm) native {
+	return func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		network := p.manifest.Permissions.Network
+		if len(network) == 0 {
+			return moejs.Undefined(), errors.New("host.ws needs the network permission")
+		}
+		rawURL := moejs.Arg(args, 0).String()
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") {
+			return moejs.Undefined(), fmt.Errorf("not a websocket address: %s", rawURL)
+		}
+		checkURL := *u
+		if checkURL.Scheme == "wss" {
+			checkURL.Scheme = "https"
+		} else {
+			checkURL.Scheme = "http"
+		}
+		if err := webapi.AllowHosts(network...)(&http.Request{URL: &checkURL}); err != nil {
+			return moejs.Undefined(), err
+		}
+
+		var hdrs map[string]string
+		if hArg := moejs.Arg(args, 1); !hArg.IsUndefined() && !hArg.IsNull() {
+			if err := v.rt.ToGoInto(hArg, &hdrs); err != nil {
+				return moejs.Undefined(), err
+			}
+		}
+
+		promise, settle := v.loop.NewPromise()
+		go func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
+			opts := &websocket.DialOptions{}
+			if len(hdrs) > 0 {
+				opts.HTTPHeader = http.Header{}
+				for k, val := range hdrs {
+					opts.HTTPHeader.Set(k, val)
+				}
+			}
+			conn, _, err := websocket.Dial(dialCtx, rawURL, opts)
+			dialCancel()
+			if err != nil {
+				cancel()
+				settle(func(*moejs.Runtime) (moejs.Value, error) {
+					return moejs.Undefined(), err
+				})
+				return
+			}
+			conn.SetReadLimit(4 << 20)
+			wc := &wsConn{conn: conn, cancel: cancel, v: v}
+			v.mu.Lock()
+			if v.closed {
+				v.mu.Unlock()
+				wc.close()
+				settle(func(*moejs.Runtime) (moejs.Value, error) {
+					return moejs.Undefined(), errors.New("plugin closed")
+				})
+				return
+			}
+			if v.sockets == nil {
+				v.sockets = map[*wsConn]bool{}
+			}
+			v.sockets[wc] = true
+			v.mu.Unlock()
+
+			settle(func(rt *moejs.Runtime) (moejs.Value, error) {
+				return rt.FromGo(map[string]any{
+					"send": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, sargs []moejs.Value) (moejs.Value, error) {
+						text := moejs.Arg(sargs, 0).String()
+						sp, ssettle := v.loop.NewPromise()
+						go func() {
+							wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+							werr := conn.Write(wctx, websocket.MessageText, []byte(text))
+							wcancel()
+							ssettle(func(*moejs.Runtime) (moejs.Value, error) {
+								return moejs.Undefined(), werr
+							})
+						}()
+						return sp, nil
+					}),
+					"recv": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+						rp, rsettle := v.loop.NewPromise()
+						go func() {
+							_, data, rerr := conn.Read(ctx)
+							if rerr != nil {
+								wc.close()
+								rsettle(func(*moejs.Runtime) (moejs.Value, error) {
+									return moejs.Null(), nil
+								})
+								return
+							}
+							msg := string(data)
+							rsettle(func(*moejs.Runtime) (moejs.Value, error) {
+								return moejs.String(msg), nil
+							})
+						}()
+						return rp, nil
+					}),
+					"close": moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+						wc.close()
+						return moejs.Undefined(), nil
+					}),
+				})
+			})
+		}()
+		return promise, nil
+	}
 }

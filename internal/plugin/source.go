@@ -337,10 +337,15 @@ func (p *Plugin) RemoteState() (*music.RemoteState, error) {
 	if err := p.call("remoteState", nil, &s); err != nil {
 		return nil, err
 	}
-	if s != nil && s.Track != nil {
-		s.Track.Source = p.manifest.ID
-		if s.Track.ID == "" {
-			s.Track.ID = s.TrackID
+	if s != nil {
+		if s.Track != nil {
+			s.Track.Source = p.manifest.ID
+			if s.Track.ID == "" {
+				s.Track.ID = s.TrackID
+			}
+		}
+		if len(s.Queue) > 0 {
+			p.stamp(s.Queue)
 		}
 	}
 	return s, nil
